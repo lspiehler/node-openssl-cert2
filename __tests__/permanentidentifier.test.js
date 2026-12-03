@@ -18,7 +18,7 @@ function sanHex(pem) {
                 reject(err);
                 return;
             }
-            const lines = stdout.split('\n');
+            const lines = stdout.split(/\r?\n/);
             const at = lines.findIndex(function(line) { return line.indexOf('X509v3 Subject Alternative Name') >= 0; });
             resolve(at >= 0 ? lines[at + 1].split('[HEX DUMP]:')[1] : undefined);
         });
