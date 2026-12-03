@@ -29,7 +29,7 @@ const makeRequest = async function(alt, sections = '') {
         '[dn]', 'CN=sans.example.test', '[ext]', 'subjectAltName=@alt', '[alt]', ...alt, sections
     ].join('\n'));
     await run(['genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-256', '-out', file('key.pem')]);
-    await run(['req', '-new', '-key', file('key.pem'), '-config', file('req.cnf'), '-out', file('csr.pem')]);
+    await run(['req', '-new', '-multivalue-rdn', '-key', file('key.pem'), '-config', file('req.cnf'), '-out', file('csr.pem')]);
     await run(['x509', '-req', '-in', file('csr.pem'), '-key', file('key.pem'), '-copy_extensions', 'copyall', '-days', '1', '-out', file('crt.pem')]);
     const result = {csr: fs.readFileSync(file('csr.pem'), 'utf8'), cert: fs.readFileSync(file('crt.pem'), 'utf8')};
     fs.rmSync(dir, {recursive: true});
@@ -143,4 +143,56 @@ test('a certificate with openssl\'s text before its PEM, as some callers store i
     expect(text).toMatch(/^Certificate:/);
     const data = await parseCert(text);
     expect(data.extensions.SANs).toEqual({DNS: ['t.example.test'], otherName: ['msUPN;UTF8:u@corp.test']});
+});
+
+test('a request read from text with a decoy PEM block first is read from its request block, as openssl reads it', async () => {
+    const decoy = await makeRequest(['DNS.1=allowed.example']);
+    const real = await makeRequest(['DNS.1=real.example']);
+    const relabelled = decoy.csr.replace(/CERTIFICATE REQUEST/g, 'FOO REQUEST');
+    const data = await parseCsr(relabelled + real.csr);
+    expect(data.extensions.SANs).toEqual({DNS: ['real.example']});
+});
+
+test('directory names escape / and + in values and join multi-valued names with +, as openssl does', async () => {
+    const data = await parsed(
+        ['dirName.1=d'],
+        '[d]\nCN=a/b+c\\\\d=e\ndescription=desc\nrole=r\n1.O=a\n+OU=b'
+    );
+    expect(data.extensions.SANs).toEqual({DirName: ['/CN=a\\/b\\+c\\d=e/description=desc/role=r/O=a+OU=b']});
+});
+
+// hostile DER, read directly: a request whose only content is an extension request with these GeneralNames
+const readSANs = require('../lib/x509/readSANs.js');
+const tlv = (tag, ...contents) => {
+    const body = Buffer.concat(contents);
+    const length = body.length < 0x80 ? Buffer.from([body.length]) : Buffer.from([0x81, body.length]);
+    return Buffer.concat([Buffer.from([tag]), length, body]);
+}
+const requestWith = function(...names) {
+    const san = tlv(0x30, tlv(0x06, Buffer.from('551d11', 'hex')), tlv(0x04, tlv(0x30, ...names)));
+    const extReq = tlv(0x30, tlv(0x06, Buffer.from('2a864886f70d01090e', 'hex')), tlv(0x31, tlv(0x30, san)));
+    const info = tlv(0x30, tlv(0x02, Buffer.from([0])), tlv(0x30), tlv(0x30), tlv(0xa0, extReq));
+    return '-----BEGIN CERTIFICATE REQUEST-----\n' + tlv(0x30, info).toString('base64') + '\n-----END CERTIFICATE REQUEST-----\n';
+}
+
+test('hostile DER: well-formed names are read, malformed ones throw instead of being misread', () => {
+    expect(readSANs(requestWith(tlv(0x82, Buffer.from('ok.example'))), true).names).toEqual({DNS: ['ok.example']});
+    // an incomplete last arc, a non-minimal arc, an empty OID
+    expect(() => readSANs(requestWith(tlv(0x88, Buffer.from('2b060184', 'hex'))), true)).toThrow(/OBJECT IDENTIFIER/);
+    expect(() => readSANs(requestWith(tlv(0x88, Buffer.from('2b068001', 'hex'))), true)).toThrow(/OBJECT IDENTIFIER/);
+    expect(() => readSANs(requestWith(tlv(0x88, Buffer.alloc(0))), true)).toThrow(/OBJECT IDENTIFIER/);
+    // an otherName whose type isn't an OID, or whose value isn't wrapped in [0], or has more than one value
+    const upn = tlv(0x06, Buffer.from('2b0601040182371402 03'.replace(/ /g, ''), 'hex'));
+    const value = tlv(0x0c, Buffer.from('u@corp.test'));
+    expect(readSANs(requestWith(tlv(0xa0, upn, tlv(0xa0, value))), true).names).toEqual({otherName: ['msUPN;UTF8:u@corp.test']});
+    expect(() => readSANs(requestWith(tlv(0xa0, tlv(0x0c, Buffer.from('2b06010505070803', 'hex')), tlv(0xa0, value))), true)).toThrow(/OBJECT IDENTIFIER/);
+    expect(() => readSANs(requestWith(tlv(0xa0, upn, tlv(0x30, value))), true)).toThrow(/invalid otherName/);
+    expect(() => readSANs(requestWith(tlv(0xa0, upn, tlv(0xa0, value, value))), true)).toThrow(/invalid otherName/);
+    // a length that runs past its parent
+    expect(() => readSANs(requestWith(Buffer.from('8205616263', 'hex')), true)).toThrow(/truncated/);
+});
+
+test('a request labelled NEW CERTIFICATE REQUEST is read', async () => {
+    const made = await makeRequest(['DNS.1=x.example.test']);
+    await expect(parseCsr(made.csr.replace(/CERTIFICATE REQUEST/g, 'NEW CERTIFICATE REQUEST'))).resolves.toBeTruthy();
 });
