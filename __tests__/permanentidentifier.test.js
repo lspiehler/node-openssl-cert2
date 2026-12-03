@@ -101,5 +101,25 @@ test('An empty or non-string permanent identifier is rejected', async () => {
     const message = 'Invalid SANs permanentIdentifier: each value must be a non-empty string';
     expect((await signedWith({permanentIdentifier: ['  ']})).err).toEqual(message);
     expect((await signedWith({permanentIdentifier: [42]})).err).toEqual(message);
+    expect((await signedWith({permanentIdentifier: 'C02XK0ABJG5J'})).err).toEqual('Invalid SANs permanentIdentifier: must be a list of values');
     expect((await signedWith({permanentIdentifier: ['a\nb']})).err).toEqual('Invalid control character in options.extensions.SANs.permanentIdentifier.0');
+});
+
+test("A permanent identifier in the CSR never reaches the certificate: only the options' SANs are signed", async () => {
+    const {key, ca} = await keyAndCA();
+    const csr = await call(openssl.csr.create, {
+        options: {subject: {commonName: 'leaf'}, extensions: {SANs: {DNS: ['evil.example'], permanentIdentifier: ['EVIL']}}},
+        key: key
+    });
+    expect(csr.err).toEqual(false);
+    const sign = function(options) {
+        return call(openssl.x509.CASignCSR, {csr: csr.result.data, ca: ca, key: key, options: Object.assign({days: 1}, options)});
+    };
+    const good = await sign({extensions: {SANs: {permanentIdentifier: ['GOOD']}}});
+    expect(good.err).toEqual(false);
+    // otherName 1.3.6.1.5.5.7.8.3 [0] SEQUENCE { UTF8String "GOOD" }
+    expect(await sanHex(good.result.data)).toEqual('3016A01406082B06010505070803A00830060C04474F4F44');
+    const none = await sign({});
+    expect(none.err).toEqual(false);
+    expect(await sanHex(none.result.data)).toBeUndefined();
 });
