@@ -196,3 +196,23 @@ test('a request labelled NEW CERTIFICATE REQUEST is read', async () => {
     const made = await makeRequest(['DNS.1=x.example.test']);
     await expect(parseCsr(made.csr.replace(/CERTIFICATE REQUEST/g, 'NEW CERTIFICATE REQUEST'))).resolves.toBeTruthy();
 });
+
+test('a directory name longer than 256 characters is read whole, though openssl -text cuts it at 256', async () => {
+    // each attribute stays within RFC 5280's 64-character limits; only the whole name is long
+    const long = 'Long Directory Name Example ' + 'x'.repeat(30);
+    const made = await makeRequest(['dirName.1=d'], '[d]\nCN=' + long + '\nO=' + long + '\nOU=' + long + '\nL=' + long + '\nserialNumber=0123 4567');
+    const name = '/CN=' + long + '/O=' + long + '/OU=' + long + '/L=' + long + '/serialNumber=0123 4567';
+    expect(name.length).toBeGreaterThan(256);
+    const text = await new Promise((resolve, reject) => {
+        const child = execFile('openssl', ['req', '-noout', '-text'], (err, stdout) => err ? reject(err) : resolve(stdout));
+        child.stdin.end(made.csr);
+    });
+    expect(text).not.toContain(name);
+    expect((await parseCsr(made.csr)).extensions.SANs).toEqual({DirName: [name]});
+    expect((await parseCert(made.cert)).extensions.SANs).toEqual({DirName: [name]});
+});
+
+test('a RID that openssl names with a space (X509v3 Any Policy) leaves the other names in place', async () => {
+    const data = await parsed(['DNS.1=a.example.test', 'DNS.2=b.example.test', 'RID.1=2.5.29.37.0', 'RID.2=2.5.29.32.0']);
+    expect(data.extensions.SANs).toEqual({DNS: ['a.example.test', 'b.example.test'], RID: ['2.5.29.37.0', '2.5.29.32.0']});
+});
