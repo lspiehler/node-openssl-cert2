@@ -1,10 +1,17 @@
 const node_openssl = require('../index.js');
 var openssl = new node_openssl();
 
+// calls fn and waits a moment after its first callback, so a second callback for the same call is counted too
 function call(fn, params) {
     return new Promise(function(resolve) {
+        const calls = [];
         fn(params, function(err, result) {
-            resolve({err: err, result: result});
+            calls.push({err: err, result: result});
+            if(calls.length == 1) {
+                setTimeout(function() {
+                    resolve({err: calls[0].err, result: calls[0].result, callbacks: calls.length});
+                }, 500);
+            }
         });
     });
 }
@@ -47,16 +54,25 @@ qGY7AiAZkDnNHEBfDYBdoqG3o+xaiVt1i9tj8NRiqMZampWRww==
 test('a request with an attribute that has no value is refused, not thrown', async function() {
     const parsed = await call(openssl.csr.parse, {csr: EMPTY_CHALLENGE, verify: false});
     expect(parsed.err).toBe("Unable to read the certificate request: OpenSSL can't print all of it (an attribute with no value, for example): create a new request");
+    expect(parsed.result.data).toBe(false);
+    expect(parsed.result.command[0]).toMatch(/ -in request\.csr$/);
+    expect(parsed.callbacks).toBe(1);
 });
 
 test('a request whose attribute text breaks the reading is refused, not thrown', async function() {
     const parsed = await call(openssl.csr.parse, {csr: FORGED_HEADER, verify: false});
     expect(parsed.err).toMatch(/^Unable to read the certificate request: .+: create a new request$/);
+    expect(parsed.result.data).toBe(false);
+    expect(parsed.result.command[0]).toMatch(/ -in request\.csr$/);
+    expect(parsed.callbacks).toBe(1);
 });
 
 test('a certificate whose extension text breaks the reading is refused, not thrown', async function() {
     const parsed = await call(openssl.x509.parse, {cert: FORGED_OCSP});
     expect(parsed.err).toMatch(/^Unable to read the certificate: .+: get a fresh copy from its issuer$/);
+    expect(parsed.result.data).toBe(false);
+    expect(parsed.result.command[0]).toMatch(/ -in cert\.crt$/);
+    expect(parsed.callbacks).toBe(1);
 });
 
 test('a request with a challenge password still parses', async function() {
@@ -66,4 +82,24 @@ test('a request with a challenge password still parses', async function() {
     const parsed = await call(openssl.csr.parse, {csr: csr.result.data, verify: true});
     expect(parsed.err).toBeFalsy();
     expect(parsed.result.data.attributes.challengePassword).toBe('secret');
+    expect(parsed.callbacks).toBe(1);
+});
+
+// openssl reads only the first PEM block and closes stdin, so writing a long tail after it fails with EPIPE; that used to
+// call back with the EPIPE error and then again with the result
+test('a request followed by a long tail calls back once, with the result', async function() {
+    const key = await call(openssl.keypair.generateECC, {curve: 'prime256v1'});
+    const csr = await call(openssl.csr.create, {key: key.result.data, options: {hash: 'sha256', subject: {commonName: 'tail.example'}}});
+    expect(csr.err).toBeFalsy();
+    const parsed = await call(openssl.csr.parse, {csr: csr.result.data + '\n' + 'x'.repeat(150000), verify: false});
+    expect(parsed.err).toBeFalsy();
+    expect(parsed.result.data.subject.commonName).toBe('tail.example');
+    expect(parsed.callbacks).toBe(1);
+});
+
+test('a command openssl refuses calls back once, with the error', async function() {
+    const parsed = await call(openssl.csr.parse, {csr: 'not a request', verify: false});
+    expect(parsed.err).toBeTruthy();
+    expect(parsed.result.data).toBe(false);
+    expect(parsed.callbacks).toBe(1);
 });
