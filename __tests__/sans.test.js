@@ -216,3 +216,12 @@ test('a RID that openssl names with a space (X509v3 Any Policy) leaves the other
     const data = await parsed(['DNS.1=a.example.test', 'DNS.2=b.example.test', 'RID.1=2.5.29.37.0', 'RID.2=2.5.29.32.0']);
     expect(data.extensions.SANs).toEqual({DNS: ['a.example.test', 'b.example.test'], RID: ['2.5.29.37.0', '2.5.29.32.0']});
 });
+
+test('csr.parse with verify reads the names too, though openssl prints its verify result before "Certificate Request:"', async () => {
+    const made = await makeRequest(['DNS.1=v.example.test', 'IP.1=192.0.2.7']);
+    const data = await new Promise((resolve, reject) => {
+        openssl.csr.parse({csr: made.csr, verify: true}, (err, out) => err ? reject(err) : resolve(out.data));
+    });
+    expect(data.extensions.SANs).toEqual({DNS: ['v.example.test'], IP: ['192.0.2.7']});
+    expect(data).toEqual(await parseCsr(made.csr));
+});
