@@ -167,6 +167,63 @@ test('preserveDN keeps a request attribute outside the signing policy, so the su
     expect(text).not.toMatch(/critical/);
 });
 
+// a request OpenSSL's req won't make: its subject has one attribute, commonName, with an empty value
+function requestWithEmptyCommonName() {
+    const crypto = require('crypto');
+    const tlv = function(tag, ...parts) {
+        const body = Buffer.concat(parts);
+        const length = body.length < 128 ? Buffer.from([body.length]) : Buffer.from([0x81, body.length]);
+        return Buffer.concat([Buffer.from([tag]), length, body]);
+    };
+    const privateKey = crypto.createPrivateKey(key);
+    const spki = crypto.createPublicKey(privateKey).export({type: 'spki', format: 'der'});
+    const commonName = tlv(0x31, tlv(0x30, Buffer.from([0x06, 0x03, 0x55, 0x04, 0x03]), tlv(0x0c, Buffer.alloc(0))));
+    const info = tlv(0x30, Buffer.from([0x02, 0x01, 0x00]), tlv(0x30, commonName), spki, Buffer.from([0xa0, 0x00]));
+    const signature = crypto.sign('sha256', info, privateKey);
+    const der = tlv(0x30, info, tlv(0x30, Buffer.from([0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02])), tlv(0x03, Buffer.from([0x00]), signature));
+    return '-----BEGIN CERTIFICATE REQUEST-----\n' + der.toString('base64').match(/.{1,64}/g).join('\n') + '\n-----END CERTIFICATE REQUEST-----\n';
+}
+
+function toDER(request) {
+    return new Promise(function(resolve, reject) {
+        const child = execFile('openssl', ['req', '-outform', 'DER'], {encoding: 'buffer'}, function(err, stdout) {
+            if(err) {
+                reject(err);
+            } else {
+                resolve(stdout);
+            }
+        });
+        child.stdin.end(request);
+    });
+}
+
+test('A request attribute with an empty value is issued as an attribute, so the subjectAltName stays non-critical', async () => {
+    const text = await sign({}, requestWithEmptyCommonName());
+    expect(text).toMatch(/^subject=CN\s*=\s*$/m);
+    expect(text).not.toMatch(/critical/);
+});
+
+test('A DER request is read for its subject as signing reads it', async () => {
+    const named = await sign({}, await toDER(csr));
+    expect(named).toMatch(/^subject=CN=from the request$/m);
+    expect(named).not.toMatch(/critical/);
+    const emptyRequest = await call(openssl.csr.create, {options: {subject: null}, key: key});
+    const empty = await sign({}, await toDER(emptyRequest.result.data));
+    expect(empty).toMatch(/^subject=\s*$/m);
+    expect(empty).toMatch(/X509v3 Subject Alternative Name: critical/);
+    const self = await call(openssl.x509.selfSignCSR, {options: {days: 1, extensions: {SANs: {DNS: ['example.com']}}}, csr: await toDER(emptyRequest.result.data), key: key});
+    expect(self.err).toEqual(false);
+    expect(await opensslText(self.result.data)).toMatch(/X509v3 Subject Alternative Name: critical/);
+});
+
+test('A request that cannot be read, or an empty one, goes on to fail in signing as before', async () => {
+    for(const request of ['', 'not a request']) {
+        const signed = await call(openssl.x509.CASignCSR, {csr: request, ca: ca, key: key, options: {days: 1, extensions: {SANs: {DNS: ['example.com']}}}});
+        expect(signed.err).toBeTruthy();
+        expect(signed.result.command[0]).toMatch(/^openssl ca /);
+    }
+}, 15000);
+
 test('selfSignCSR marks the subjectAltName critical for a request with an empty subject', async () => {
     const options = {subject: null, extensions: {SANs: {DNS: ['example.com']}}};
     const request = await call(openssl.csr.create, {options: options, key: key});
