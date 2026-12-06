@@ -97,11 +97,52 @@ test('An object with no values is an empty -subj, as an empty list is', () => {
     expect(openssl.x509.getDistinguishedName({commonName: 'x'})).toEqual('/CN=x');
 });
 
-// these issued an empty subject (or failed in openssl ca) and are refused now
-test.each([{commonName: '', postalCode: 70112}, {postalCode: 70112}, {commonName: 70112}, {commonName: true}, {commonName: {}}, {commonName: [[]]}, {commonName: [['x']]}, {commonName: 'x', organizationalUnitName: ['a', 5]}])('A subject value that is not a string or a list of strings (%j) is refused', async (subject) => {
+// the subject 0.7.42 (master before this change) issues for each shape, '' being an empty subject; nested lists
+// such as [['US']] are real template shapes, and a value that is not a string ends or skips the subject there
+const masterSubjects = [
+    [null, ''],
+    [false, ''],
+    [[], ''],
+    [{commonName: ''}, ''],
+    [{commonName: 'x'}, 'CN=x'],
+    [{countryName: [['US']]}, ''],
+    [{commonName: [['x']]}, ''],
+    [{commonName: [[]]}, ''],
+    [{countryName: [['US']], commonName: 'x'}, ''],
+    [{commonName: 'x', organizationalUnitName: [['a']]}, 'CN=x'],
+    [{organizationalUnitName: [['a']], commonName: 'x'}, ''],
+    [{commonName: 'x', postalCode: 70112}, 'CN=x'],
+    [{commonName: '', postalCode: 70112}, ''],
+    [{commonName: ['a', 5, 'c'], organizationName: 'o'}, 'CN=a']
+];
+
+function escapeRegExp(text) {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+test.each(masterSubjects)('%j issues the subject it did before (%j), with a SAN critical only when that is empty', async (subject, expected) => {
+    const text = await sign({subject: subject});
+    expect(text).toMatch(new RegExp('^subject=' + escapeRegExp(expected) + '\\s*$', 'm'));
+    if(expected === '') {
+        expect(text).toMatch(/X509v3 Subject Alternative Name: critical/);
+    } else {
+        expect(text).toMatch(/X509v3 Subject Alternative Name: *\r?\n/);
+        expect(text).not.toMatch(/critical/);
+    }
+});
+
+test.each(masterSubjects)('%j without SANs issues the subject it did before (%j)', async (subject, expected) => {
+    const signed = await call(openssl.x509.CASignCSR, {csr: csr, ca: ca, key: key, options: {days: 1, subject: subject}});
+    expect(signed.err).toEqual(false);
+    const text = await opensslText(signed.result.data);
+    expect(text).toMatch(new RegExp('^subject=' + escapeRegExp(expected) + '\\s*$', 'm'));
+});
+
+// these failed in openssl ca before (-subj with nothing after it) and are refused with a clearer message now
+test.each([{postalCode: 70112}, {commonName: 70112}, {commonName: true}, {commonName: {}}])('%j, which gives no attribute, is still refused', async (subject) => {
     const signed = await call(openssl.x509.CASignCSR, {csr: csr, ca: ca, key: key, options: {days: 1, subject: subject, extensions: {SANs: {DNS: ['example.com']}}}});
-    expect(signed.err).toEqual('Invalid subject: each value must be a string or a list of strings');
-    expect(openssl.x509.getDistinguishedName(subject)).toEqual(false);
+    expect(signed.err).toEqual('Invalid subject: no value is a string or a list of strings');
+    expect(openssl.x509.getDistinguishedName(subject)).toEqual('');
 });
 
 test('A request with an empty subject and no options.subject is issued with a critical subjectAltName', async () => {
