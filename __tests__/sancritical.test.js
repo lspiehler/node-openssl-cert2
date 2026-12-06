@@ -253,3 +253,89 @@ test('csr.create writes a non-critical subjectAltName even with an empty subject
     expect(request.result.files.config).toContain('subjectAltName = @alt_names');
     expect(request.result.files.config).not.toContain('critical,@alt_names');
 });
+
+// SANs.critical: true or false sets the flag, left out it is automatic (above)
+const withCritical = function(critical) {
+    return {SANs: {critical: critical, otherName: ['1.3.6.1.4.1.311.20.2.3;UTF8:user@example.com']}};
+};
+
+test.each([[true, null], [true, {commonName: 'x'}], [false, null], [false, {commonName: 'x'}]])('SANs.critical %j with subject %j sets the flag', async (critical, subject) => {
+    const text = await sign({subject: subject, extensions: withCritical(critical)});
+    expect(text).toMatch(subject ? /^subject=CN=x$/m : /^subject=\s*$/m);
+    expect(text).toMatch(/othername: UPN:user@example\.com/);
+    if(critical) {
+        expect(text).toMatch(/X509v3 Subject Alternative Name: critical/);
+    } else {
+        // breaks RFC 5280 4.2.1.6 for the empty subject, as asked
+        expect(text).toMatch(/X509v3 Subject Alternative Name: *\r?\n/);
+        expect(text).not.toMatch(/critical/);
+    }
+});
+
+test('SANs.critical sets the flag without options.subject, for a request subject with a value or an empty one', async () => {
+    const emptyRequest = (await call(openssl.csr.create, {options: {subject: null}, key: key})).result.data;
+    const named = await sign({extensions: withCritical(true)});
+    expect(named).toMatch(/^subject=CN=from the request$/m);
+    expect(named).toMatch(/X509v3 Subject Alternative Name: critical/);
+    const empty = await sign({extensions: withCritical(false)}, emptyRequest);
+    expect(empty).toMatch(/^subject=\s*$/m);
+    expect(empty).not.toMatch(/critical/);
+});
+
+test('selfSignCSR and csr.create take SANs.critical too', async () => {
+    const emptyRequest = (await call(openssl.csr.create, {options: {subject: null}, key: key})).result.data;
+    const self = await call(openssl.x509.selfSignCSR, {options: {days: 1, extensions: withCritical(false)}, csr: emptyRequest, key: key});
+    expect(self.err).toEqual(false);
+    expect(await opensslText(self.result.data)).not.toMatch(/critical/);
+    const request = await call(openssl.csr.create, {options: {subject: {commonName: 'x'}, extensions: withCritical(true)}, key: key});
+    expect(request.err).toEqual(false);
+    expect(request.result.files.config).toContain('subjectAltName = critical,@alt_names');
+    expect(request.result.files.config).not.toMatch(/^critical/m);
+});
+
+test.each([[{critical: true}], [{critical: false}], [{}]])('SANs %j, with no names, adds no subjectAltName', async (sans) => {
+    for(const subject of [null, {commonName: 'x'}]) {
+        const signed = await call(openssl.x509.CASignCSR, {csr: csr, ca: ca, key: key, options: {days: 1, subject: subject, extensions: {SANs: sans}}});
+        expect(signed.err).toEqual(false);
+        expect(signed.result.files.config).not.toContain('subjectAltName');
+    }
+});
+
+test.each([['true', 'string'], [1, 'number'], [null, 'null']])('SANs.critical %j is refused', async (critical, type) => {
+    const message = 'Provided SANs parameter \'critical\' is type ' + type + ', boolean required';
+    for(const sans of [{critical: critical, DNS: ['example.com']}, {critical: critical}]) {
+        const signed = await call(openssl.x509.CASignCSR, {csr: csr, ca: ca, key: key, options: {days: 1, extensions: {SANs: sans}}});
+        expect(signed.err).toEqual(message);
+        const request = await call(openssl.csr.create, {options: {subject: {commonName: 'x'}, extensions: {SANs: sans}}, key: key});
+        expect(request.err).toEqual(message);
+    }
+});
+
+test('SANs.critical left out (or undefined) writes the config it did before', async () => {
+    for(const subject of [null, {commonName: 'x'}]) {
+        const before = await call(openssl.x509.CASignCSR, {csr: csr, ca: ca, key: key, options: {days: 1, subject: subject, extensions: {SANs: {DNS: ['example.com']}}}});
+        const undef = await call(openssl.x509.CASignCSR, {csr: csr, ca: ca, key: key, options: {days: 1, subject: subject, extensions: {SANs: {critical: undefined, DNS: ['example.com']}}}});
+        expect(undef.err).toEqual(false);
+        const withoutDir = function(config) { return config.replace(/^base_dir = .*$/m, ''); };
+        expect(withoutDir(undef.result.files.config)).toEqual(withoutDir(before.result.files.config));
+        expect(before.result.files.config).toContain(subject ? 'subjectAltName = @alt_names' : 'subjectAltName = critical,@alt_names');
+    }
+});
+
+test('x509.parse reports a critical subjectAltName as SANs.critical, and only then; csr.parse never does', async () => {
+    const critical = await call(openssl.x509.CASignCSR, {csr: csr, ca: ca, key: key, options: {days: 1, extensions: {SANs: {critical: true, DNS: ['example.com']}}}});
+    const parsed = await call(openssl.x509.parse, {cert: critical.result.data});
+    expect(parsed.err).toEqual(false);
+    expect(parsed.result.data.extensions.SANs).toEqual({critical: true, DNS: ['example.com']});
+    expect(Object.keys(parsed.result.data.extensions.SANs)[0]).toEqual('critical');
+    // the parsed SANs sign the same flag again, with a subject that has a value
+    const again = await call(openssl.x509.CASignCSR, {csr: csr, ca: ca, key: key, options: {days: 1, extensions: {SANs: parsed.result.data.extensions.SANs}}});
+    expect(await opensslText(again.result.data)).toMatch(/X509v3 Subject Alternative Name: critical/);
+
+    const plain = await call(openssl.x509.CASignCSR, {csr: csr, ca: ca, key: key, options: {days: 1, extensions: {SANs: {DNS: ['example.com']}}}});
+    expect((await call(openssl.x509.parse, {cert: plain.result.data})).result.data.extensions.SANs).toEqual({DNS: ['example.com']});
+
+    const request = await call(openssl.csr.create, {options: {subject: null, extensions: {SANs: {critical: true, DNS: ['example.com']}}}, key: key});
+    expect(request.err).toEqual(false);
+    expect((await call(openssl.csr.parse, {csr: request.result.data})).result.data.extensions.SANs).toEqual({DNS: ['example.com']});
+});
