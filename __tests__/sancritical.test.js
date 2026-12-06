@@ -62,7 +62,7 @@ test.each(emptySubjects)('An empty subject (%j) is issued with a critical subjec
 test.each([[{commonName: 'x'}], [[{type: 'commonName', value: 'x'}]], [{commonName: ['', 'x']}]])('A subject with a value (%j) keeps a non-critical subjectAltName', async (subject) => {
     const text = await sign({subject: subject});
     expect(text).toMatch(/^subject=CN=x$/m);
-    expect(text).toMatch(/X509v3 Subject Alternative Name: *\n/);
+    expect(text).toMatch(/X509v3 Subject Alternative Name: *\r?\n/);
     expect(text).not.toMatch(/critical/);
 });
 
