@@ -89,6 +89,14 @@ describe('CASignCSR validity', function() {
         expect(signed.result).toEqual({command: null, data: null});
     });
 
+    test('refuses an enddate that is not after the startdate', async function() {
+        const start = new Date(Date.now() + 3 * 86400000);
+        const signed = await signLeaf(ca, {startdate: start, enddate: new Date()});
+        expect(signed.err).toBe('Invalid validity: enddate must be after startdate');
+        const same = await signLeaf(ca, {startdate: start, enddate: start});
+        expect(same.err).toBe('Invalid validity: enddate must be after startdate');
+    });
+
     test('signs with a startdate and an enddate', async function() {
         const start = new Date(Date.now() - 60000);
         const end = new Date(Date.now() + 86400000);
@@ -145,6 +153,25 @@ describe('temp files of failed calls', function() {
             "    openssl.x509.selfSignCSR({options: {days: 1, subject: {commonName: 'x'}, extensions: {extendedKeyUsage: {usages: ['notAUsage']}}}, key: key.data}, done);\n" +
             "});");
         expect(result).toEqual({err: 'Invalid extendedKeyUsage: notAUsage', left: []});
+    });
+
+    test.each([
+        ['selfSignCSR', 'priv.key', "openssl.x509.selfSignCSR({options: {days: 1, subject: {commonName: 'x'}, extensions: {extendedKeyUsage: {critical: true}}}, key: key.data}, done);"],
+        ['CASignCSR', 'the CA key', "openssl.csr.create({options: {subject: {commonName: 'leaf'}}, key: key.data}, function(err, csr) {\n" +
+            "    openssl.x509.selfSignCSR({options: {days: 1, subject: {commonName: 'ca'}}, key: key.data}, function(err, ca) {\n" +
+            "        openssl.x509.CASignCSR({csr: csr.data, ca: ca.data, key: key.data, options: {days: 1, extensions: {extendedKeyUsage: {critical: true}}}}, done);\n" +
+            "    });\n" +
+            "});"],
+        ['CASignCSR with a null customOIDs entry', 'the CA key', "openssl.csr.create({options: {subject: {commonName: 'leaf'}}, key: key.data}, function(err, csr) {\n" +
+            "    openssl.x509.selfSignCSR({options: {days: 1, subject: {commonName: 'ca'}}, key: key.data}, function(err, ca) {\n" +
+            "        openssl.x509.CASignCSR({csr: csr.data, ca: ca.data, key: key.data, options: {days: 1, extensions: {customOIDs: [null]}}}, done);\n" +
+            "    });\n" +
+            "});"]
+    ])('%s removes %s when an option is malformed, instead of crashing', async function(fn, key, call) {
+        const result = await leftAfter(
+            "openssl.keypair.generateECC({curve: 'prime256v1'}, function(err, key) {\n" + call + "\n});");
+        expect(result.left).toEqual([]);
+        expect(result.err).toMatch(/^Invalid /);
     });
 
     test('ocsp.response removes the responder key it wrote when OpenSSL fails', async function() {
