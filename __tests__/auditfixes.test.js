@@ -70,6 +70,14 @@ describe('customOIDs', function() {
         expect(signed.err).toBe('Invalid customOIDs OID: 2.5.29.19 is the basicConstraints extension, which is set with its own option');
     });
 
+    test('refuses a key identifier on a certificate, which always gets one, but adds it to a request', async function() {
+        const signed = await signLeaf(ca, {days: 1, extensions: {customOIDs: [{OID: '2.5.29.14', value: 'hash'}]}});
+        expect(signed.err).toBe('Invalid customOIDs OID: 2.5.29.14 is the subjectKeyIdentifier extension, which every certificate gets from its key');
+        const key = await call(openssl.keypair.generateECC, {curve: 'prime256v1'});
+        const csr = await call(openssl.csr.create, {options: {subject: {commonName: 'leaf'}, extensions: {customOIDs: [{OID: '2.5.29.14', value: 'DER:04:04:01:02:03:04'}]}}, key: key.result.data});
+        expect(csr.err).toEqual(false);
+    });
+
     test('adds a dotted OID the library does not write', async function() {
         const signed = await signLeaf(ca, {days: 1, extensions: {customOIDs: [{OID: '1.3.6.1.5.5.7.48.1.5', value: 'ASN1:NULL'}]}});
         expect(signed.err).toEqual(false);
@@ -97,13 +105,19 @@ describe('CASignCSR validity', function() {
         expect(same.err).toBe('Invalid validity: enddate must be after startdate');
     });
 
-    test('signs with a startdate and an enddate', async function() {
-        const start = new Date(Date.now() - 60000);
-        const end = new Date(Date.now() + 86400000);
+    test('refuses an enddate in the same second as the startdate, as the certificate gets whole seconds', async function() {
+        const signed = await signLeaf(ca, {startdate: new Date('2026-06-15T12:00:00.100Z'), enddate: new Date('2026-06-15T12:00:00.900Z')});
+        expect(signed.err).toBe('Invalid validity: enddate must be after startdate');
+    });
+
+    test('signs with exactly the startdate and enddate given', async function() {
+        const start = new Date('2026-06-15T12:00:00Z');
+        const end = new Date('2026-06-15T12:00:01Z');
         const signed = await signLeaf(ca, {startdate: start, enddate: end});
         expect(signed.err).toEqual(false);
         const parsed = new (require('crypto').X509Certificate)(signed.result.data);
-        expect(new Date(parsed.validTo).getTime()).toBeGreaterThan(Date.now());
+        expect(new Date(parsed.validFrom).toISOString()).toBe(start.toISOString());
+        expect(new Date(parsed.validTo).toISOString()).toBe(end.toISOString());
     });
 });
 
