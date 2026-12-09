@@ -235,3 +235,34 @@ test('parallel responses each call back once with a whole response', async funct
         expect(await readResponse(response.data)).toContain('Cert Status: good');
     }
 }, 60000);
+
+test('the responder key is written 0600 and removed before the callback runs', async function() {
+    let keyPath = null;
+    let keyMode = null;
+    const original = fs.writeFile;
+    const spy = jest.spyOn(fs, 'writeFile').mockImplementation(function(file, data, options, cb) {
+        if(String(file).endsWith('/ocsp.key')) {
+            keyPath = String(file);
+            keyMode = options && options.mode;
+        }
+        return original.call(fs, file, data, options, cb);
+    });
+    let existedInCallback = null;
+    try {
+        await new Promise(function(resolve, reject) {
+            openssl.ocsp.response(responseParams({}), function(err) {
+                existedInCallback = keyPath != null && fs.existsSync(keyPath);
+                if(err) {
+                    reject(err);
+                } else {
+                    resolve();
+                }
+            });
+        });
+    } finally {
+        spy.mockRestore();
+    }
+    expect(keyPath).not.toBe(null);
+    expect(keyMode).toBe(0o600);
+    expect(existedInCallback).toBe(false);
+}, 30000);

@@ -25,5 +25,6 @@ docker run --name node-openssl-cert2-dev -it lspiehler/node-openssl-cert2-dev:la
 
 - `key` may be encrypted: pass its passphrase as `password` (handed to OpenSSL through the environment, never in the command). Without `password`, an encrypted key fails at once instead of waiting for a passphrase.
 - `digest` sets the response signature's hash (`-rmd`, e.g. `sha256`); leave it out (or `undefined`) for keys that choose their own (ML-DSA, SLH-DSA).
-- `days` (default 7, a whole number above 0) sets nextUpdate; `nonce: false` adds `-no_nonce`.
+- `days` (default 7, a whole number above 0) sets nextUpdate; `nonce: false` adds `-no_nonce`, which OpenSSL ignores when answering: a request's nonce is always copied into the response.
+- Every file, the responder key included, is written with mode 0600 in a private temp dir, which is removed before the callback runs.
 - `request`, `database`, `ca`, `cert` and `key` must be strings or Buffers. A bad input, password, digest or `days` is refused with an error before OpenSSL runs, and the error never contains the password.
