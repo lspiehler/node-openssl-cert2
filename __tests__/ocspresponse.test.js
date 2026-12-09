@@ -96,7 +96,8 @@ const responseParams = function(extra) {
     }, extra);
 }
 
-//reads a DER response back with openssl, which refuses one whose bytes were changed
+//checks a DER response's signature against the CA and the responder certificate; openssl refuses one whose bytes
+//were changed or that another key signed
 const readResponse = function(der) {
     return new Promise(function(resolve, reject) {
         tmp.dir({unsafeCleanup: true}, function(err, path, cleanup) {
@@ -104,20 +105,23 @@ const readResponse = function(der) {
                 reject(err);
                 return;
             }
-            fs.writeFile(path + '/response.der', der, function(err) {
+            try {
+                fs.writeFileSync(path + '/response.der', der);
+                fs.writeFileSync(path + '/request.der', pki.request);
+                fs.writeFileSync(path + '/ca.pem', pki.ca);
+                fs.writeFileSync(path + '/responder.pem', pki.respondercert);
+            } catch(e) {
+                cleanup();
+                reject(e);
+                return;
+            }
+            openssl.binary.openssl.runCommand({cmd: 'ocsp -reqin request.der -respin response.der -CAfile ca.pem -VAfile responder.pem -resp_text', cwd: path}, function(err, out) {
+                cleanup();
                 if(err) {
-                    cleanup();
                     reject(err);
-                    return;
+                } else {
+                    resolve(out.stdout.toString() + out.stderr.toString());
                 }
-                openssl.binary.openssl.runCommand({cmd: 'ocsp -respin response.der -resp_text -noverify', cwd: path}, function(err, out) {
-                    cleanup();
-                    if(err) {
-                        reject(err);
-                    } else {
-                        resolve(out.stdout.toString());
-                    }
-                });
             });
         });
     });
@@ -128,7 +132,54 @@ test('the response is the DER the responder signed, as a Buffer', async function
     expect(Buffer.isBuffer(response.data)).toBe(true);
     expect(response.data[0]).toBe(0x30);
     const text = await readResponse(response.data);
+    expect(text).toContain('Response verify OK');
     expect(text).toContain('Cert Status: good');
+}, 30000);
+
+test('a response with a changed byte fails verification', async function() {
+    const response = await call(openssl.ocsp.response, responseParams({}));
+    const changed = Buffer.from(response.data);
+    //the last digit of producedAt (the first GeneralizedTime, YYYYMMDDHHMMSSZ), inside the signed response data
+    const producedAt = changed.indexOf(Buffer.from([0x18, 0x0f]));
+    expect(producedAt).toBeGreaterThan(0);
+    changed[producedAt + 2 + 13] = changed[producedAt + 2 + 13] == 0x30 ? 0x31 : 0x30;
+    const verified = await readResponse(changed).then(function(text) { return text; }, function(err) { return 'refused: ' + err; });
+    expect(verified).not.toContain('Response verify OK');
+}, 30000);
+
+test('days sets nextUpdate and must be a whole number above 0', async function() {
+    const response = await call(openssl.ocsp.response, responseParams({days: 3}));
+    expect(response.command[0]).toContain('-ndays 3');
+    const asText = await call(openssl.ocsp.response, responseParams({days: '3'}));
+    expect(asText.command[0]).toContain('-ndays 3');
+    for(const days of ['7 -respout /tmp/x', 0, -1, 1.5, 'seven']) {
+        const refused = await settle(openssl.ocsp.response, responseParams({days: days}));
+        expect(refused.err).toMatch(/^Invalid days/);
+        expect(refused.result.command).toEqual([]);
+    }
+}, 30000);
+
+test('a missing or wrong-typed input is refused, not thrown', async function() {
+    for(const name of ['database', 'request', 'ca', 'cert', 'key']) {
+        const params = responseParams({});
+        params[name] = undefined;
+        const refused = await settle(openssl.ocsp.response, params);
+        expect(refused.err).toBe('Invalid ' + name + ': a string or Buffer is required');
+        expect(refused.result.data).toBe(false);
+    }
+}, 30000);
+
+test('a digest left undefined is the same as none', async function() {
+    const response = await call(openssl.ocsp.response, responseParams({digest: undefined}));
+    expect(response.command[0]).not.toContain('-rmd');
+}, 30000);
+
+test('a password that cannot be passed is refused without echoing it', async function() {
+    for(const password of ['sec\0ret-TOPSECRET', 12345]) {
+        const refused = await settle(openssl.ocsp.response, responseParams({password: password}));
+        expect(refused.err).toBe('Invalid password: a string without NUL characters is required');
+        expect(String(refused.err)).not.toContain('TOPSECRET');
+    }
 }, 30000);
 
 test('digest sets the signature hash', async function() {
@@ -152,12 +203,15 @@ test('an encrypted responder key is read with its password, which stays out of t
 }, 30000);
 
 test('an encrypted responder key without its password fails instead of waiting for one', async function() {
+    const started = Date.now();
     const missing = await settle(openssl.ocsp.response, responseParams({password: undefined}));
-    expect(missing.err).not.toBe(false);
+    expect(missing.err).toContain('Could not find responder private key');
     expect(missing.result.data).toBe(false);
     const wrong = await settle(openssl.ocsp.response, responseParams({password: 'not the password'}));
-    expect(wrong.err).not.toBe(false);
+    expect(wrong.err).toContain('Could not find responder private key');
+    expect(String(wrong.err) + wrong.result.text).not.toContain('not the password');
     expect(wrong.result.data).toBe(false);
+    expect(Date.now() - started).toBeLessThan(10000);
 }, 30000);
 
 test('parallel responses each call back once with a whole response', async function() {

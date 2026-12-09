@@ -24,5 +24,6 @@ docker run --name node-openssl-cert2-dev -it lspiehler/node-openssl-cert2-dev:la
 `ocsp.response({request, database, ca, cert, key, password, digest, days, nonce}, callback)` signs a response to a DER OCSP request with `openssl ocsp`. `data` is the signed response as a DER `Buffer`; `text` is OpenSSL's text output.
 
 - `key` may be encrypted: pass its passphrase as `password` (handed to OpenSSL through the environment, never in the command). Without `password`, an encrypted key fails at once instead of waiting for a passphrase.
-- `digest` sets the response signature's hash (`-rmd`, e.g. `sha256`); leave it out for keys that choose their own (ML-DSA, SLH-DSA).
-- `days` (default 7) sets nextUpdate; `nonce: false` adds `-no_nonce`.
+- `digest` sets the response signature's hash (`-rmd`, e.g. `sha256`); leave it out (or `undefined`) for keys that choose their own (ML-DSA, SLH-DSA).
+- `days` (default 7, a whole number above 0) sets nextUpdate; `nonce: false` adds `-no_nonce`.
+- `request`, `database`, `ca`, `cert` and `key` must be strings or Buffers. A bad input, password, digest or `days` is refused with an error before OpenSSL runs, and the error never contains the password.
