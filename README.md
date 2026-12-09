@@ -18,3 +18,13 @@ docker run --name node-openssl-cert2-dev -it lspiehler/node-openssl-cert2-dev:la
   ```
 - Known gap: `x509.parse` and `csr.parse` don't return the subjectAltName's critical flag. Their `extensions.SANs` is a map of name types (`DNS`, `IP`, ...) with no place for properties of the extension itself, so parsed SANs never carry `critical`. A renewal that copies parsed SANs into new options therefore gets the automatic flag: an empty subject stays critical, but an explicit `critical: true` on a subject with a value, or `critical: false` on an empty subject, isn't carried over; set it again in the new options. This is a limitation of the parse data structures, to revisit if they are ever redesigned to mirror the ASN.1 (extensions as `{critical, value}`, SANs as typed GeneralNames).
 - `x509.getDistinguishedName` returns `/` (an empty subject) for an object whose values are all empty lists, such as `{}`, as it does for `[]`; `CASignCSR` used to fail on those. A subject that gives no attribute at all (e.g. `{postalCode: 70112}`) still fails, with `Invalid subject: no value is a string or a list of strings`.
+
+## OCSP responses
+
+`ocsp.response({request, database, ca, cert, key, password, digest, days, nonce}, callback)` signs a response to a DER OCSP request with `openssl ocsp`. `data` is the signed response as a DER `Buffer`; `text` is OpenSSL's text output.
+
+- `key` may be encrypted: pass its passphrase as `password` (handed to OpenSSL through the environment, never in the command). Without `password`, an encrypted key fails at once instead of waiting for a passphrase.
+- `digest` sets the response signature's hash (`-rmd`, e.g. `sha256`); leave it out (or `undefined`) for keys that choose their own (ML-DSA, SLH-DSA).
+- `days` (default 7, a whole number above 0) sets nextUpdate; `nonce: false` adds `-no_nonce`, which OpenSSL ignores when answering: a request's nonce is always copied into the response.
+- Every file, the responder key included, is written with mode 0600 in a private temp dir, which is removed before the callback runs.
+- `request`, `database`, `ca`, `cert` and `key` must be strings or Buffers. A bad input, password, digest or `days` is refused with an error before OpenSSL runs, and the error never contains the password.
