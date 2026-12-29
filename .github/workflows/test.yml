@@ -11,6 +11,8 @@ on:
     branches-ignore:
       - master
   workflow_dispatch:
+  # publish.yml runs these tests before it publishes a version
+  workflow_call:
 
 jobs:
   # linux-test-ubuntu-22-04:
